@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+   "database": {
+      "command": "node",
+      "args": ["C:\\Users\\sunit\\Documents\\database-mcp-server\\build\\index.js"],
+      "env": {
+        "JAVA_SERVICE_URL": "http://localhost:8315",
+        "API_KEY": "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAiSldUIiwia2lkIiA6ICJDdzdMZjdadnJoWnRxYlFra3BlVGlSWUx4V1dGQUNBYkdIWXd2N3hZOEo0In0.eyJleHAiOjE3NjMwMzQ2MzMsImlhdCI6MTc2Mjk0ODIzMywianRpIjoiZDE5OGQ0OWEtYTU0NC00ODk4LTk3Y2QtNjY5OTkxZjc3ZmI3IiwiaXNzIjoiaHR0cHM6Ly9kZXYtbG9naW4uY2FyZ29lcy5jb20vYXV0aC9yZWFsbXMvZHR3b3JsZCIsInN1YiI6IjdmNmI1MjcyLTFjNWItNGQyNy1iNDY0LTkwNDQ2OTZkNWQ5ZiIsInR5cCI6IkJlYXJlciIsImF6cCI6IkVVIiwic2Vzc2lvbl9zdGF0ZSI6ImI4NjhlYTVlLWY0YjItNDc1YS1iNmE3LWVmMDZjYTJjYjhjMyIsInNjb3BlIjoiZW1haWwgY2xpZW50LXJlZ2lzdHJhdGlvbiBvcGVuaWQiLCJzaWQiOiJiODY4ZWE1ZS1mNGIyLTQ3NWEtYjZhNy1lZjA2Y2EyY2I4YzMiLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwiY3JlYXRlZFRpbWVzdGFtcCI6MTY1MTI0Mzg5NDg4Mywicm9sZXMiOlsiZGVmYXVsdC1yb2xlcy1kdHdvcmxkIiwib2ZmbGluZV9hY2Nlc3MiLCJ1bWFfYXV0aG9yaXphdGlvbiJdLCJpbmR1c3RyeV90eXBlIjpbIkJSSyJdLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJ0cmFuc2l0YWRtaW4iLCJnaXZlbl9uYW1lIjoidHJhbnNpdGFkbWluIiwibG9jYWxlIjoiZW4iLCJjb250YWN0X251bWJlciI6IjQzMjEyMzQ1NjciLCJidXNpbmVzc190eXBlIjoiQ1UiLCJuYW1lIjoidHJhbnNpdGFkbWluIHQiLCJjdXJyZW5jeSI6IkdCUCIsInJlYWxtIjoiZHR3b3JsZCIsImZhbWlseV9uYW1lIjoidCIsImVtYWlsIjoiY25zLWRldi50cmFuc2l0YWRtaW5AeW9wbWFpbC5jb20iLCJjb250YWN0X251bWJlcl9jb3VudHJ5X2NvZGUiOiIrNDQifQ.OxiwICdqSq_n_TiIxhOlQ5GjW-pTH165ZqRklupP2N8OLfKOZLiWNihmlHwkMfBhuG2ONObJVYDRY9XioWZGdHJsPkVeuYMjfKS925aMzzzwwO9Dq6aZOeRchlYZuQJzx3xVv2-O38jaoDybdRnr8ZswpiTkmyTxmgy6x46pDbDMm6NNgpNk6ZyVZWU9HSYTWUA0YbgIdpVioKtI7um5qd3xRcj7XzFmGP705ImLuWtAvQgm1mR2_GUeJUdvC_RECZWRkKyVr7fAdcH-4wqIDPcZ4Mbru4b7cSllSE4-vEj-B7liTtVp_xjhzObNEvK0cyFf_Y2Qm7U1ay_YC6Friw"
+      }
+    },
+    "postgres": {
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "-e",
+        "DATABASE_URI",
+        "crystaldba/postgres-mcp",
+        "--access-mode=unrestricted"
+      ],
+      "env": {
+        "DATABASE_URI": "postgresql://postgres:1234@localhost:5432/postgres"
+      }
+    }
+  }
+}
