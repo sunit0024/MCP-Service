@@ -21,6 +21,7 @@ class LLMProvider(Enum):
     """Enum for LLM providers."""
     OPENAI = "openai"
     GEMINI = "gemini"
+    ANTHROPIC = "anthropic"
 
 
 class Configuration:
@@ -41,12 +42,17 @@ class Configuration:
             self.api_key = os.getenv("GOOGLE_API_KEY")
             if not self.api_key:
                 raise ValueError("GOOGLE_API_KEY not found in environment variables")
+        elif self.llm_provider == "anthropic":
+            self.api_key = os.getenv("ANTHROPIC_API_KEY")
+            if not self.api_key:
+                raise ValueError("ANTHROPIC_API_KEY not found in environment variables")
         else:
             raise ValueError(f"Unsupported LLM provider: {self.llm_provider}")
 
         # Optional: Set default model names
         self.openai_model = os.getenv("OPENAI_MODEL", "gpt-4")
         self.gemini_model = os.getenv("GEMINI_MODEL", "gemini-1.5-flash-latest")
+        self.anthropic_model = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-20250514")
 
         logging.info(f"Using LLM Provider: {self.llm_provider}")
 
@@ -76,6 +82,8 @@ class Configuration:
             return self.openai_model
         elif self.llm_provider == "gemini":
             return self.gemini_model
+        elif self.llm_provider == "anthropic":
+            return self.anthropic_model
         return ""
 
 
@@ -268,6 +276,58 @@ class LLMClient:
 
         return gemini_messages
 
+    def _convert_messages_for_anthropic(self, messages: List[Dict[str, str]]) -> tuple[str, List[Dict[str, str]]]:
+        """
+        Convert OpenAI-style messages to Anthropic format.
+        Returns: (system_prompt, anthropic_messages)
+        
+        Anthropic requires:
+        1. Messages must alternate between user and assistant
+        2. First message must be from user
+        3. System messages are separate
+        """
+        system_prompt = ""
+        anthropic_messages = []
+
+        for msg in messages:
+            if msg["role"] == "system":
+                # Anthropic uses a separate system parameter
+                system_prompt += msg["content"] + "\n\n"
+            elif msg["role"] in ["user", "assistant"]:
+                anthropic_messages.append({
+                    "role": msg["role"],
+                    "content": msg["content"]
+                })
+
+        # Ensure messages start with user and alternate properly
+        if anthropic_messages and anthropic_messages[0]["role"] != "user":
+            # If first message is assistant, prepend a user message
+            anthropic_messages.insert(0, {
+                "role": "user",
+                "content": "Hello, I need your assistance."
+            })
+
+        # Merge consecutive messages from the same role
+        merged_messages = []
+        i = 0
+        while i < len(anthropic_messages):
+            current = anthropic_messages[i]
+            
+            # Collect all consecutive messages from the same role
+            combined_content = current["content"]
+            j = i + 1
+            while j < len(anthropic_messages) and anthropic_messages[j]["role"] == current["role"]:
+                combined_content += "\n\n" + anthropic_messages[j]["content"]
+                j += 1
+            
+            merged_messages.append({
+                "role": current["role"],
+                "content": combined_content
+            })
+            i = j
+
+        return system_prompt.strip(), merged_messages
+
     def get_response_openai(self, messages: List[Dict[str, str]]) -> str:
         """Get a response from OpenAI."""
         url = "https://api.openai.com/v1/chat/completions"
@@ -334,11 +394,9 @@ class LLMClient:
                             return parts[0]["text"]
                 
                 last_error = "No response generated from Gemini."
-                # Check if it's a retryable error (503 or network issues)
-                is_retryable = True
                 logging.error("No response generated from Gemini!")
-                if is_retryable and attempt < max_retries - 1:
-                    wait_time = (2 ** attempt) * 1  # Exponential backoff: 1s, 2s, 4s
+                if attempt < max_retries - 1:
+                    wait_time = (2 ** attempt) * 1
                     logging.warning(
                         f"Gemini request failed (attempt {attempt + 1}/{max_retries}). "
                         f"Retrying in {wait_time}s..."
@@ -346,26 +404,18 @@ class LLMClient:
                     import time
                     time.sleep(wait_time)
                     continue
-                elif is_retryable:
-                    # Last retry exhausted
-                    logging.error(f"All {max_retries} retry attempts failed for Gemini API")
-                else:
-                    # Non-retryable error (4xx errors, auth issues, etc.)
-                    logging.error(f"Non-retryable error from Gemini: {str(e)}")
-                    break
                 
             except requests.exceptions.RequestException as e:
                 last_error = e
                 
-                # Check if it's a retryable error (503 or network issues)
                 is_retryable = False
                 if e.response and e.response.status_code == 503:
                     is_retryable = True
-                elif not e.response:  # Network error, timeout, etc.
+                elif not e.response:
                     is_retryable = True
                 
                 if is_retryable and attempt < max_retries - 1:
-                    wait_time = (2 ** attempt) * 1  # Exponential backoff: 1s, 2s, 4s
+                    wait_time = (2 ** attempt) * 1
                     logging.warning(
                         f"Gemini request failed (attempt {attempt + 1}/{max_retries}). "
                         f"Retrying in {wait_time}s... Error: {str(e)}"
@@ -374,121 +424,116 @@ class LLMClient:
                     time.sleep(wait_time)
                     continue
                 elif is_retryable:
-                    # Last retry exhausted
                     logging.error(f"All {max_retries} retry attempts failed for Gemini API")
                 else:
-                    # Non-retryable error (4xx errors, auth issues, etc.)
                     logging.error(f"Non-retryable error from Gemini: {str(e)}")
                     break
         
-        # Format final error message
         error_message = f"Error getting Gemini response: {str(last_error)}"
         logging.error(error_message)
         
-        if last_error and last_error.response is not None:
+        if last_error and hasattr(last_error, 'response') and last_error.response is not None:
             logging.error(f"Status code: {last_error.response.status_code}")
             logging.error(f"Response details: {last_error.response.text}")
         
         return f"I encountered an error: {error_message}. Please try again or rephrase your request."
+
+    def get_response_anthropic(self, messages: List[Dict[str, str]], max_retries: int = 5) -> str:
+        """Get a response from Anthropic Claude with retry logic."""
+        url = "https://api.anthropic.com/v1/messages"
         
-    def get_response_gemini_retry(self, messages: List[Dict[str, str]], max_retries: int = 3) -> str:
-        """Get a response from Google Gemini with retry logic."""
-        base_url = "https://generativelanguage.googleapis.com/v1beta"
-        url = f"{base_url}/models/{self.model_name}:generateContent?key={self.api_key}"
+        system_prompt, anthropic_messages = self._convert_messages_for_anthropic(messages)
         
-        gemini_messages = self._convert_messages_for_gemini(messages)
-        logging.info("---------------- GEMINI ----------------")
-        headers = {"Content-Type": "application/json"}
-        payload = {
-            "contents": gemini_messages,
-            "generationConfig": {
-                "temperature": 0.7,
-                "topP": 1.0,
-                "maxOutputTokens": 2048,
-            }
+        headers = {
+            "Content-Type": "application/json",
+            "x-api-key": self.api_key,
+            "anthropic-version": "2023-06-01"
         }
+        
+        payload = {
+            "model": self.model_name,
+            "max_tokens": 4096,
+            "temperature": 0.7,
+            "messages": anthropic_messages
+        }
+        
+        # Add system prompt if present
+        if system_prompt:
+            payload["system"] = system_prompt
+        
+        # Debug logging
+        logging.info(f"Anthropic API Request:")
+        logging.info(f"Model: {self.model_name}")
+        logging.info(f"Messages count: {len(anthropic_messages)}")
+        if anthropic_messages:
+            logging.info(f"First message role: {anthropic_messages[0]['role']}")
+            logging.info(f"Last message role: {anthropic_messages[-1]['role']}")
+        
+        last_error = None
         
         for attempt in range(max_retries):
             try:
                 response = requests.post(url, headers=headers, json=payload)
                 response.raise_for_status()
                 data = response.json()
-                logging.info("---------------- GEMINI data ----------------")
                 
-                if "candidates" in data and len(data["candidates"]) > 0:
-                    candidate = data["candidates"][0]
-                    if "content" in candidate and "parts" in candidate["content"]:
-                        parts = candidate["content"]["parts"]
-                        if len(parts) > 0 and "text" in parts[0]:
-                            return parts[0]["text"]
+                # Extract text from Anthropic response
+                if "content" in data and len(data["content"]) > 0:
+                    # Anthropic returns content as a list of content blocks
+                    text_blocks = [block["text"] for block in data["content"] if block["type"] == "text"]
+                    if text_blocks:
+                        return "\n".join(text_blocks)
                 
-                return "No response generated from Gemini."
+                last_error = "No response generated from Anthropic."
+                logging.error("No response generated from Anthropic!")
+                if attempt < max_retries - 1:
+                    wait_time = (2 ** attempt) * 1
+                    logging.warning(
+                        f"Anthropic request failed (attempt {attempt + 1}/{max_retries}). "
+                        f"Retrying in {wait_time}s..."
+                    )
+                    import time
+                    time.sleep(wait_time)
+                    continue
                 
             except requests.exceptions.RequestException as e:
-                logging.info(f"---------------- e.response.status_code ---------------- : {e.response.status_code}")
-                if e.response and e.response.status_code == 503:
-                    wait_time = (2 ** attempt) * 1  # Exponential backoff: 1s, 2s, 4s
-                    logging.warning(f"Gemini overloaded (attempt {attempt + 1}/{max_retries}). Retrying in {wait_time}s...")
-                    if attempt < max_retries - 1:
-                        import time
-                        time.sleep(wait_time)
-                        continue
+                last_error = e
                 
-                error_message = f"Error getting Gemini response: {str(e)}"
-                logging.error(error_message)
-                
+                # Log the detailed error
                 if e.response is not None:
                     logging.error(f"Status code: {e.response.status_code}")
                     logging.error(f"Response details: {e.response.text}")
-                    return f"I encountered an error: {error_message}. Please try again or rephrase your request."
-
-    def get_response_gemini_old(self, messages: List[Dict[str, str]]) -> str:
-        """Get a response from Google Gemini."""
-        # Correct API endpoint for Gemini
-        base_url = "https://generativelanguage.googleapis.com/v1beta"
-        url = f"{base_url}/models/{self.model_name}:generateContent?key={self.api_key}"
-
-        # Convert messages to Gemini format
-        gemini_messages = self._convert_messages_for_gemini(messages)
-
-        headers = {
-            "Content-Type": "application/json"
-        }
-
-        payload = {
-            "contents": gemini_messages,
-            "generationConfig": {
-                "temperature": 0.7,
-                "topP": 1.0,
-                "maxOutputTokens": 2048,
-            }
-        }
-
-        try:
-            response = requests.post(url, headers=headers, json=payload)
-            response.raise_for_status()
-            data = response.json()
-
-            # Extract text from Gemini response
-            if "candidates" in data and len(data["candidates"]) > 0:
-                candidate = data["candidates"][0]
-                if "content" in candidate and "parts" in candidate["content"]:
-                    parts = candidate["content"]["parts"]
-                    if len(parts) > 0 and "text" in parts[0]:
-                        return parts[0]["text"]
-
-            return "No response generated from Gemini."
-
-        except requests.exceptions.RequestException as e:
-            error_message = f"Error getting Gemini response: {str(e)}"
-            logging.error(error_message)
-
-            if e.response is not None:
-                status_code = e.response.status_code
-                logging.error(f"Status code: {status_code}")
-                logging.error(f"Response details: {e.response.text}")
-
-            return f"I encountered an error: {error_message}. Please try again or rephrase your request."
+                
+                # Check if it's a retryable error
+                is_retryable = False
+                if e.response and e.response.status_code in [429, 500, 502, 503, 504]:
+                    is_retryable = True
+                elif not e.response:  # Network error
+                    is_retryable = True
+                
+                if is_retryable and attempt < max_retries - 1:
+                    wait_time = (2 ** attempt) * 1
+                    logging.warning(
+                        f"Anthropic request failed (attempt {attempt + 1}/{max_retries}). "
+                        f"Retrying in {wait_time}s... Error: {str(e)}"
+                    )
+                    import time
+                    time.sleep(wait_time)
+                    continue
+                elif is_retryable:
+                    logging.error(f"All {max_retries} retry attempts failed for Anthropic API")
+                else:
+                    logging.error(f"Non-retryable error from Anthropic: {str(e)}")
+                    break
+        
+        error_message = f"Error getting Anthropic response: {str(last_error)}"
+        logging.error(error_message)
+        
+        if last_error and hasattr(last_error, 'response') and last_error.response is not None:
+            logging.error(f"Status code: {last_error.response.status_code}")
+            logging.error(f"Response details: {last_error.response.text}")
+        
+        return f"I encountered an error: {error_message}. Please try again or rephrase your request."
 
     def get_response(self, messages: List[Dict[str, str]]) -> str:
         """Get a response from the configured LLM provider."""
@@ -496,6 +541,8 @@ class LLMClient:
             return self.get_response_openai(messages)
         elif self.provider == "gemini":
             return self.get_response_gemini(messages)
+        elif self.provider == "anthropic":
+            return self.get_response_anthropic(messages)
         else:
             raise ValueError(f"Unsupported provider: {self.provider}")
 
@@ -508,7 +555,7 @@ class ChatSession:
         self.servers: List[Server] = servers
         self.llm_client: LLMClient = llm_client
         self.max_retries: int = max_retries
-        self.max_tool_calls: int = max_tool_calls  # Prevent infinite loops
+        self.max_tool_calls: int = max_tool_calls
 
     async def cleanup_servers(self) -> None:
         """Clean up all servers properly."""
@@ -527,16 +574,7 @@ class ChatSession:
             tool_call: Dict[str, Any],
             conversation_context: List[Dict[str, str]]
     ) -> str:
-        """
-        Execute a tool with intelligent retry logic where LLM learns from errors.
-
-        Args:
-            tool_call: The tool call dictionary with 'tool' and 'arguments'
-            conversation_context: The message history for context
-
-        Returns:
-            Success message with results or failure message
-        """
+        """Execute a tool with intelligent retry logic where LLM learns from errors."""
         retry_count = 0
         error_history = []
 
@@ -545,7 +583,6 @@ class ChatSession:
                 logging.info(f"Attempt {retry_count + 1}/{self.max_retries}: Executing tool '{tool_call['tool']}'")
                 logging.info(f"With arguments: {json.dumps(tool_call['arguments'], indent=2)}")
 
-                # Find the server with this tool and execute
                 for server in self.servers:
                     tools = await server.list_tools()
                     if any(tool.name == tool_call["tool"] for tool in tools):
@@ -580,11 +617,9 @@ class ChatSession:
                 logging.warning(f"✗ Attempt {retry_count} failed: {error_msg}")
 
                 if retry_count >= self.max_retries:
-                    # All retries exhausted
                     logging.error(f"All {self.max_retries} attempts failed")
                     return self._format_final_failure(tool_call, error_history)
 
-                # Ask LLM to analyze the error and suggest a fix AUTOMATICALLY
                 logging.info(f"🔄 Auto-retry: Asking LLM to analyze error and fix automatically...")
                 new_tool_call = await self._ask_llm_to_fix_error(
                     tool_call,
@@ -596,8 +631,7 @@ class ChatSession:
                 if new_tool_call:
                     tool_call = new_tool_call
                     logging.info(f"✓ LLM auto-corrected the approach. Retrying immediately...")
-                    await asyncio.sleep(0.5)  # Brief delay before retry
-                    # Loop continues automatically - no user interaction needed
+                    await asyncio.sleep(0.5)
                 else:
                     logging.error("LLM couldn't auto-fix the error")
                     return self._format_final_failure(tool_call, error_history)
@@ -611,13 +645,7 @@ class ChatSession:
             error_history: List[Dict[str, Any]],
             conversation_context: List[Dict[str, str]]
     ) -> Optional[Dict[str, Any]]:
-        """
-        Ask LLM to analyze the error and suggest a corrected tool call.
-
-        Returns:
-            Modified tool call dict or None if LLM can't fix it
-        """
-        # Get available tools for context
+        """Ask LLM to analyze the error and suggest a corrected tool call."""
         all_tools = []
         for server in self.servers:
             tools = await server.list_tools()
@@ -669,7 +697,6 @@ CRITICAL:
 - ONLY return the JSON object
 - This is automatic - no human will see this"""
 
-        # Create a fresh context for error analysis (not part of main conversation)
         analysis_messages = [
             {
                 "role": "system",
@@ -681,7 +708,9 @@ CRITICAL:
             llm_response = self.llm_client.get_response(analysis_messages)
             logging.info(f"LLM error analysis: {llm_response}")
 
-            fixed_call = json.loads(llm_response)
+            fixed_call = self.extract_json_from_response(llm_response)
+            if not fixed_call:
+                fixed_call = json.loads(llm_response)
 
             if fixed_call.get("unfixable"):
                 logging.warning(f"LLM says error is unfixable: {fixed_call.get('reason')}")
@@ -721,14 +750,11 @@ Please try rephrasing your request or ask me to try a different approach."""
 
     def extract_json_from_response(self, response: str) -> Optional[Dict[str, Any]]:
         """Extract JSON from LLM response, handling markdown code blocks."""
-        # Try to parse as plain JSON first
         try:
             return json.loads(response)
         except json.JSONDecodeError:
             pass
 
-        # Try to extract JSON from markdown code block
-        # Pattern matches ```json ... ``` or just ``` ... ```
         json_pattern = r'```(?:json)?\s*\n?(.*?)\n?```'
         matches = re.findall(json_pattern, response, re.DOTALL)
 
@@ -739,8 +765,6 @@ Please try rephrasing your request or ask me to try a different approach."""
                 except json.JSONDecodeError:
                     continue
 
-        # Try to find JSON object without code blocks
-        # Look for content between first { and last }
         try:
             first_brace = response.find('{')
             last_brace = response.rfind('}')
@@ -756,19 +780,14 @@ Please try rephrasing your request or ask me to try a different approach."""
         """Extract clean content from tool result."""
         if "SUCCESS:" in result and "content=" in result:
             try:
-                # Find text=' and then find the end by looking for ', annotations
-                # or ', meta depending on the response structure
                 start_marker = "text='"
                 start_idx = result.find(start_marker)
                 
                 if start_idx == -1:
                     return result
                 
-                # Move past the marker
                 start_idx += len(start_marker)
                 
-                # Find the end - look for ', annotations or ', meta or ')]
-                # These mark the end of the text content
                 end_markers = ["', annotations", "', meta", "')]"]
                 end_idx = -1
                 
@@ -781,26 +800,12 @@ Please try rephrasing your request or ask me to try a different approach."""
                 if end_idx == -1:
                     return result
                 
-                # Extract the content
                 content = result[start_idx:end_idx]
-                
-                # Decode the escaped string
                 decoded = codecs.decode(content, 'unicode_escape')
                 return decoded
                 
             except Exception as e:
-                print(f"Error cleaning tool result: {e}")
-        return result
-
-    def _clean_tool_result_old(self, result: str) -> str:
-        """Extract clean content from tool result."""
-        if "SUCCESS:" in result and "content=" in result:
-            try:
-                text_match = re.search(r"text='([^']*)'", result)
-                if text_match:
-                    return text_match.group(1).replace('\\n', '\n')
-            except:
-                pass
+                logging.error(f"Error cleaning tool result: {e}")
         return result
 
     async def process_user_request_with_sequential_tools(
@@ -808,55 +813,32 @@ Please try rephrasing your request or ask me to try a different approach."""
             user_input: str,
             messages: List[Dict[str, str]]
     ) -> str:
-        """
-        Process a user request that may require multiple sequential tool calls.
-
-        This method implements an agent loop that:
-        1. Gets LLM response
-        2. If it's a tool call, executes it and feeds result back to LLM
-        3. Repeats until LLM gives a final natural language response
-        4. Returns the final response to user
-
-        Args:
-            user_input: The user's query
-            messages: Conversation history
-
-        Returns:
-            Final natural language response
-        """
+        """Process a user request that may require multiple sequential tool calls."""
         tool_call_count = 0
 
         while tool_call_count < self.max_tool_calls:
-            # Get LLM response
             llm_response = self.llm_client.get_response(messages)
             logging.info(f"\n{'=' * 60}")
             logging.info(f"LLM Response #{tool_call_count + 1}: {llm_response[:200]}...")
 
-            # Check if it's a tool call
             tool_call = self.extract_json_from_response(llm_response)
 
             if not tool_call or "tool" not in tool_call or "arguments" not in tool_call:
-                # Natural language response - we're done!
                 logging.info("✓ LLM provided final natural language response")
                 return llm_response
 
-            # It's a tool call - execute it
             tool_call_count += 1
             logging.info(f"🔧 Tool call #{tool_call_count}: {tool_call['tool']}")
             print(f"\n🔧 Executing tool #{tool_call_count}: {tool_call['tool']}...")
 
-            # Execute the tool with retry logic
             result = await self.execute_tool_with_intelligent_retry(tool_call, messages)
 
-            # Check for failure
             if result.startswith("FINAL_FAILURE:"):
                 logging.error("Tool execution failed after retries")
                 return result
 
-            # Clean the result for better LLM processing
             clean_result = self._clean_tool_result(result)
 
-            # Add tool call and result to conversation history
             messages.append({"role": "assistant", "content": llm_response})
             messages.append({
                 "role": "user",
@@ -873,14 +855,12 @@ Remember the original goal: {user_input}"""
 
             logging.info(f"✓ Tool result added to context. Continuing agent loop...")
 
-        # Safety check: too many tool calls
         logging.warning(f"⚠️ Reached maximum tool calls limit ({self.max_tool_calls})")
         return f"I've made {self.max_tool_calls} tool calls but haven't completed the task. The task might be too complex or require a different approach. Here's what I found so far based on the tool results."
 
     async def start(self) -> None:
         """Main chat session handler."""
         try:
-            # Initialize all servers
             for server in self.servers:
                 try:
                     await server.initialize()
@@ -890,7 +870,6 @@ Remember the original goal: {user_input}"""
                     await self.cleanup_servers()
                     return
 
-            # Get all available tools
             all_tools = []
             for server in self.servers:
                 tools = await server.list_tools()
@@ -963,19 +942,15 @@ Remember: You are an autonomous agent. Make decisions about which tools to call 
                     if not user_input:
                         continue
 
-                    # Add user message to history
                     messages.append({"role": "user", "content": user_input})
 
-                    # Process request with sequential tool calling
                     final_response = await self.process_user_request_with_sequential_tools(
                         user_input,
                         messages
                     )
 
-                    # Display final response to user
                     print(f"\n🤖 Assistant: {final_response}\n")
 
-                    # Add final response to history
                     messages.append({"role": "assistant", "content": final_response})
 
                 except KeyboardInterrupt:
@@ -996,21 +971,17 @@ async def main() -> None:
     server_config = config.load_config('servers_config.json')
     servers = [Server(name, srv_config) for name, srv_config in server_config['mcpServers'].items()]
 
-    # Create LLM client with provider info
     llm_client = LLMClient(
         api_key=config.llm_api_key,
         provider=config.get_llm_provider(),
         model_name=config.get_model_name()
     )
 
-    # Configure max_retries and max_tool_calls
-    # max_retries: retry attempts per tool if it fails
-    # max_tool_calls: maximum sequential tool calls per user request
     chat_session = ChatSession(
         servers,
         llm_client,
         max_retries=3,
-        max_tool_calls=20  # Adjust based on your needs
+        max_tool_calls=20
     )
     await chat_session.start()
 
