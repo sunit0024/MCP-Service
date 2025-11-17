@@ -333,7 +333,26 @@ class LLMClient:
                         if len(parts) > 0 and "text" in parts[0]:
                             return parts[0]["text"]
                 
-                return "No response generated from Gemini."
+                last_error = "No response generated from Gemini."
+                # Check if it's a retryable error (503 or network issues)
+                is_retryable = True
+                logging.error("No response generated from Gemini!")
+                if is_retryable and attempt < max_retries - 1:
+                    wait_time = (2 ** attempt) * 1  # Exponential backoff: 1s, 2s, 4s
+                    logging.warning(
+                        f"Gemini request failed (attempt {attempt + 1}/{max_retries}). "
+                        f"Retrying in {wait_time}s..."
+                    )
+                    import time
+                    time.sleep(wait_time)
+                    continue
+                elif is_retryable:
+                    # Last retry exhausted
+                    logging.error(f"All {max_retries} retry attempts failed for Gemini API")
+                else:
+                    # Non-retryable error (4xx errors, auth issues, etc.)
+                    logging.error(f"Non-retryable error from Gemini: {str(e)}")
+                    break
                 
             except requests.exceptions.RequestException as e:
                 last_error = e
@@ -847,7 +866,7 @@ Please try rephrasing your request or ask me to try a different approach."""
 
 Based on this result, decide:
 1. If you need to call another tool to complete the user's goal, respond with the next tool call in JSON format
-2. If the goal is complete, provide a natural language response explaining the results to the user
+2. If the goal is complete, provide a natural language response explaining the results to the user and DO NOT INCLUDE CLIENT CODE in the final response
 
 Remember the original goal: {user_input}"""
             })
