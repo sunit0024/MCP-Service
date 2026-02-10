@@ -117,7 +117,7 @@ class MCPManager:
     4. PLANNING COMPLEX TASKS:
        - Break down complex requests into sequential tool calls
 
-    5. If no tool is needed for a query, respond directly in natural language.
+    5. If no tool is needed for a query, respond directly in natural language. Donot display the client code in the final response. If the user is restricted don't Show Client code only MESSAGE.
 
     Remember: You are an autonomous agent. Make decisions about which tools to call and when to stop."""
 

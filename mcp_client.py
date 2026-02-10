@@ -823,6 +823,7 @@ Please try rephrasing your request or ask me to try a different approach."""
 
         Returns:
             Final natural language response
+            Donot display the client code in the final response. If the user is restricted don't Show Client code only MESSAGE.
         """
         tool_call_count = 0
 
@@ -936,7 +937,7 @@ CRITICAL INSTRUCTIONS FOR MULTI-STEP WORKFLOWS:
      → Call 2: Calculate total spending for those customers
      → Final response: Summarize the results
 
-5. If no tool is needed for a query, respond directly in natural language.
+5. If no tool is needed for a query, respond directly in natural language. Donot show client code.
 
 Remember: You are an autonomous agent. Make decisions about which tools to call and when to stop."""
 
