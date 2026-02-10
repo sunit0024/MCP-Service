@@ -1,4 +1,6 @@
 import logging
+import re
+import json
 import uuid
 from datetime import datetime
 from typing import Dict, List, Optional, Any
@@ -8,6 +10,44 @@ from mcp_client import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Chart instruction block to append to system prompts
+CHART_INSTRUCTION = """
+6. CHART/VISUALIZATION DATA:
+   - When your final response contains numerical data that would benefit from a visual chart (e.g. counts over time, category comparisons, distributions), embed a chart specification in your response.
+   - Use this EXACT format on its own line:
+     <!--CHART:{"type":"bar","title":"Chart Title","xKey":"name","bars":[{"dataKey":"value","color":"#4F46E5"}],"data":[{"name":"Label","value":10}]}-->
+   - Supported chart types: "bar", "pie", "line"
+   - For PIE charts use: {"type":"pie","title":"...","dataKey":"value","nameKey":"name","data":[{"name":"...","value":...}]}
+   - For LINE charts use: {"type":"line","title":"...","xKey":"name","lines":[{"dataKey":"value","color":"#4F46E5"}],"data":[{"name":"...","value":...}]}
+   - For BAR charts use: {"type":"bar","title":"...","xKey":"name","bars":[{"dataKey":"value","color":"#4F46E5"}],"data":[{"name":"...","value":...}]}
+   - You may include multiple <!--CHART:...--> blocks if multiple visualizations are useful.
+   - ALWAYS provide the natural language summary alongside the chart data; the chart is supplementary.
+   - Only include chart data when there are 2 or more data points worth visualizing.
+"""
+
+
+def extract_charts_from_response(response: str) -> tuple:
+    """
+    Extract chart JSON blocks from LLM response text.
+    Returns (clean_text, list_of_chart_dicts).
+    """
+    charts = []
+    chart_pattern = r'<!--CHART:(.*?)-->'
+
+    for match in re.finditer(chart_pattern, response, re.DOTALL):
+        try:
+            chart_data = json.loads(match.group(1).strip())
+            if "type" in chart_data and "data" in chart_data:
+                charts.append(chart_data)
+        except json.JSONDecodeError:
+            logger.warning(f"Failed to parse chart JSON: {match.group(1)[:100]}")
+
+    # Remove chart markers from the visible text
+    clean_text = re.sub(chart_pattern, '', response, flags=re.DOTALL).strip()
+    clean_text = re.sub(r'\n{3,}', '\n\n', clean_text)
+
+    return clean_text, charts
 
 
 class MCPManager:
@@ -83,7 +123,7 @@ class MCPManager:
 
             tools_description = "\n".join([tool.format_for_llm() for tool in all_tools])
 
-            # NEW: Create system message with tools
+            # NEW: Create system message with tools + chart instruction
             system_message = f"""You are an AI agent with access to tools that help you complete user requests. You can call multiple tools in sequence to achieve complex goals.
 
     AVAILABLE TOOLS:
@@ -118,7 +158,7 @@ class MCPManager:
        - Break down complex requests into sequential tool calls
 
     5. If no tool is needed for a query, respond directly in natural language. Donot display the client code in the final response. If the user is restricted don't Show Client code only MESSAGE.
-
+    {CHART_INSTRUCTION}
     Remember: You are an autonomous agent. Make decisions about which tools to call and when to stop."""
 
             self.sessions[session_id] = {
@@ -163,19 +203,23 @@ class MCPManager:
                 messages  # Pass the messages with system prompt
             )
 
-            # Add assistant response to history
+            # Extract chart data from the LLM response
+            clean_response, charts = extract_charts_from_response(response)
+
+            # Add assistant response to history (store clean version)
             session["history"].append({
                 "role": "assistant",
-                "content": response,
+                "content": clean_response,
                 "timestamp": datetime.now().isoformat()
             })
 
             return {
                 "success": True,
-                "message": response,
+                "message": clean_response,
                 "session_id": session_id,
-                "tool_calls_count": 0,  # You can track this by counting tool calls in the loop
-                "tools_used": []
+                "tool_calls_count": 0,
+                "tools_used": [],
+                "charts": charts  # NEW: include chart data
             }
 
         except Exception as e:
@@ -184,7 +228,8 @@ class MCPManager:
                 "success": False,
                 "message": "Failed to process message",
                 "session_id": session_id,
-                "error": str(e)
+                "error": str(e),
+                "charts": []
             }
 
     async def get_session_history(self, session_id: str) -> List[Dict]:

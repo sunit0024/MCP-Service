@@ -2,7 +2,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import asyncio
-from typing import Optional, List
+from typing import Optional, List, Any
 import logging
 
 from mcp_manager import MCPManager
@@ -39,6 +39,7 @@ class ChatResponse(BaseModel):
     session_id: str
     tool_calls_count: int = 0
     tools_used: List[str] = []
+    charts: List[Any] = []  # NEW: chart data for frontend visualization
     error: Optional[str] = None
 
 
